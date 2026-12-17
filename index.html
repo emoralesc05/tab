@@ -60,6 +60,14 @@ input[type=range]{accent-color:var(--accent);min-width:0}
 a{color:var(--accent)}
 .recent{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:12px}
 .recent .btn{font-size:13px;padding:4px 10px;min-height:30px}
+.rec{display:inline-flex;max-width:100%}
+.rec .btn:first-child{border-radius:8px 0 0 8px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rec .btn.x{border-radius:0 8px 8px 0;border-left:0;padding:4px 8px;color:var(--muted)}
+.cloud{margin-top:16px;padding-top:12px;border-top:1px solid var(--line);font-size:13px}
+.cloudrow{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:center;color:var(--muted)}
+.authform{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:10px}
+.authform input{border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:8px 10px;min-width:0;flex:1 1 150px;max-width:220px}
+.authmsg{flex-basis:100%;margin:0;min-height:18px;color:var(--muted)}
 
 .progress{display:flex;align-items:center;gap:10px;margin-bottom:12px}
 .progress input{flex:1}
@@ -107,6 +115,7 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
 <header class="top">
   <h1>TuxGuitar Web<small>.gp3 .gp4 .gp5 .gpx</small></h1>
   <div class="song" id="song" aria-live="polite"><b id="songTitle">Sin archivo</b><span id="songMeta">Abre una tablatura para empezar</span></div>
+  <button class="btn" id="openBtn" type="button" hidden>Abrir otra tab</button>
   <button class="btn" id="themeBtn" type="button" aria-label="Cambiar tema">Tema</button>
 </header>
 
@@ -127,7 +136,17 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
     <a href="https://www.songsterr.com/" target="_blank" rel="noopener">Songsterr</a>
     <a href="https://gprotab.net/" target="_blank" rel="noopener">GProTab</a>
   </div>
-  <div class="recent" id="recent" aria-label="Archivos recientes en este dispositivo"></div>
+  <div class="recent" id="recent" aria-label="Historial de tablaturas"></div>
+  <div class="cloud" id="cloud" hidden>
+    <div class="cloudrow"><span id="cloudMsg"></span><button class="btn" id="cloudBtn" type="button">Iniciar sesión</button></div>
+    <form class="authform" id="authForm" hidden>
+      <input id="authEmail" type="email" autocomplete="email" placeholder="Correo" aria-label="Correo">
+      <input id="authPass" type="password" autocomplete="current-password" placeholder="Contraseña (mín. 6)" aria-label="Contraseña">
+      <button class="btn primary" type="submit">Entrar</button>
+      <button class="btn" id="signUpBtn" type="button">Crear cuenta</button>
+      <p id="authMsg" class="authmsg" role="status"></p>
+    </form>
+  </div>
 </section>
 
 <div class="bar" id="controls" hidden>
@@ -199,9 +218,10 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
   <div class="neck"><div id="fb" class="fb"></div><div id="fmarks" class="fmarks"></div></div>
 </section>
 
-<footer>Motor de partitura y audio: alphaTab. Los archivos no salen de tu dispositivo.</footer>
+<footer>Motor de partitura y audio: alphaTab. Los archivos solo se guardan en tu historial: en este dispositivo y, si inicias sesión, en tu cuenta de la nube.</footer>
 
 <script src="https://cdn.jsdelivr.net/npm/@coderline/alphatab@1.3.1/dist/alphaTab.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script>
 (function(){
   "use strict";
@@ -274,7 +294,7 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
     $("barFrom").max=mc;$("barTo").max=mc;$("barFrom").value=1;$("barTo").value=mc;
     $("controls").hidden=false;$("progress").hidden=false;$("fretwrap").hidden=false;
     $("viewport").classList.remove("hidden");
-    $("drop").hidden=true;
+    $("drop").hidden=true;$("openBtn").hidden=false;
     buildMixer();
     updateBpm();
     setStatus("Cargando sonidos… la reproducción se activa en unos segundos.");
@@ -488,12 +508,12 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
   function playOpenNote(){ /* el mástil es de seguimiento; la partitura controla el sonido */ }
 
   // ---- archivos ----
-  function loadBuffer(buf,name){
+  function loadBuffer(buf,name,noCloud){
     setStatus("Abriendo "+name+"…");
     playerReady=false;$("playBtn").disabled=true;$("stopBtn").disabled=true;
     try{
       api.load(new Uint8Array(buf));
-      saveRecent(name,buf);
+      saveRecent(name,buf,noCloud);
     }catch(e){setStatus("No se pudo abrir el archivo.",true);console.error(e)}
   }
   function readFile(f){
@@ -502,6 +522,9 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
     r.onerror=function(){setStatus("No se pudo leer el archivo.",true)};
     r.readAsArrayBuffer(f);
   }
+  $("openBtn").addEventListener("click",function(){
+    $("drop").hidden=false;$("drop").scrollIntoView({behavior:"smooth",block:"start"});
+  });
   $("pickBtn").addEventListener("click",function(){$("file").click()});
   $("file").addEventListener("change",function(){if(this.files[0])readFile(this.files[0]);this.value=""});
   var dz=$("drop");
@@ -523,7 +546,60 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
     .catch(function(){setStatus("El sitio no permite la descarga directa desde el navegador. Descarga el archivo y súbelo con «Elegir archivo».",true)});
   });
 
-  // ---- recientes (solo en este dispositivo, IndexedDB) ----
+  // ---- nube (Supabase): historial sincronizado entre dispositivos ----
+  var SUPABASE_URL = "https://bjipedzuievvmaevfyir.supabase.co";   // Project URL del proyecto «tabs»
+  var SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJqaXBlZHp1aWV2dm1hZXZmeWlyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc0NzcxMTksImV4cCI6MjExMzA1MzExOX0.kZQf08eGS3VYqadNjOu6bxxJbZPQmFQTsSfkcBjjbhY";   // clave «anon public» (pública por diseño)
+  var BUCKET = "tabs", sb = null, user = null;
+  try{ if(SUPABASE_URL && SUPABASE_KEY && window.supabase){ sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY); } }catch(e){ sb = null; console.error(e); }
+
+  // el nombre del archivo se guarda codificado para que acentos y espacios no den problemas
+  function keyFor(name){return btoa(unescape(encodeURIComponent(name))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")}
+  function nameFrom(key){var s=key.replace(/-/g,"+").replace(/_/g,"/");while(s.length%4)s+="=";return decodeURIComponent(escape(atob(s)))}
+  function cloudSave(name,buf){
+    if(!(sb&&user)) return Promise.resolve();
+    return sb.storage.from(BUCKET).upload(user.id+"/"+keyFor(name),new Blob([buf]),{upsert:true,contentType:"application/octet-stream"})
+      .then(function(r){if(r.error)throw r.error})
+      .catch(function(e){console.error(e);setStatus("No se pudo guardar en la nube. Se guardó solo en este dispositivo.",true)});
+  }
+  function cloudList(){
+    return sb.storage.from(BUCKET).list(user.id,{limit:200,sortBy:{column:"updated_at",order:"desc"}})
+      .then(function(r){if(r.error)throw r.error;return r.data||[]});
+  }
+  function cloudGet(name){
+    return sb.storage.from(BUCKET).download(user.id+"/"+keyFor(name))
+      .then(function(r){if(r.error)throw r.error;return r.data.arrayBuffer()});
+  }
+  function cloudRemove(name){
+    return sb.storage.from(BUCKET).remove([user.id+"/"+keyFor(name)]);
+  }
+  function setAuthMsg(t,err){var m=$("authMsg");m.textContent=t||"";m.style.color=err?"#c0392b":"var(--muted)"}
+  function updateCloudUi(){
+    if(!sb) return;
+    $("cloud").hidden=false;
+    $("cloudMsg").textContent = user ? "Historial en la nube activo · "+user.email : "Inicia sesión para ver tus tabs en cualquier dispositivo";
+    $("cloudBtn").textContent = user ? "Cerrar sesión" : "Iniciar sesión";
+    if(user){$("authForm").hidden=true;setAuthMsg("")}
+  }
+  function doAuth(kind){
+    var em=$("authEmail").value.trim(), pw=$("authPass").value;
+    if(!em||pw.length<6){setAuthMsg("Escribe tu correo y una contraseña de al menos 6 caracteres.",true);return}
+    setAuthMsg("Un momento…");
+    var p = kind==="up" ? sb.auth.signUp({email:em,password:pw}) : sb.auth.signInWithPassword({email:em,password:pw});
+    p.then(function(r){
+      if(r.error){setAuthMsg(r.error.message==="Invalid login credentials"?"Correo o contraseña incorrectos.":r.error.message,true)}
+      else if(kind==="up" && !r.data.session){setAuthMsg("Cuenta creada. Revisa tu correo para confirmarla y luego pulsa Entrar.")}
+    }).catch(function(){setAuthMsg("No se pudo conectar con la nube.",true)});
+  }
+  if(sb){
+    $("cloudBtn").addEventListener("click",function(){ if(user){sb.auth.signOut()} else {$("authForm").hidden=!$("authForm").hidden} });
+    $("authForm").addEventListener("submit",function(e){e.preventDefault();doAuth("in")});
+    $("signUpBtn").addEventListener("click",function(){doAuth("up")});
+    updateCloudUi();
+    sb.auth.getSession().then(function(r){user=r.data.session?r.data.session.user:null;updateCloudUi();renderRecent()});
+    sb.auth.onAuthStateChange(function(ev,session){user=session?session.user:null;updateCloudUi();renderRecent()});
+  }
+
+  // ---- recientes: IndexedDB en este dispositivo + nube si hay sesión ----
   var DB="tgw-recent",STORE="files";
   function openDb(cb){
     try{
@@ -533,11 +609,17 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
       rq.onerror=function(){cb(null)};
     }catch(e){cb(null)}
   }
-  function saveRecent(name,buf){
+  function saveRecent(name,buf,noCloud){
     openDb(function(db){ if(!db) return;
       var tx=db.transaction(STORE,"readwrite");
       tx.objectStore(STORE).put({name:name,data:buf,t:Date.now()});
       tx.oncomplete=function(){trimRecent(db)};
+    });
+    if(!noCloud) cloudSave(name,buf).then(function(){ if(sb&&user) renderRecent() });
+  }
+  function deleteLocal(name,cb){
+    openDb(function(db){ if(!db){cb();return}
+      var tx=db.transaction(STORE,"readwrite");tx.objectStore(STORE).delete(name);tx.oncomplete=cb;tx.onerror=cb;
     });
   }
   function trimRecent(db){
@@ -547,17 +629,51 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
       rows.slice(12).forEach(function(r){st.delete(r.name)});
     };
   }
-  function renderRecent(){
-    openDb(function(db){ if(!db) return;
+  function localList(cb){
+    openDb(function(db){ if(!db){cb([]);return}
       var rq=db.transaction(STORE).objectStore(STORE).getAll();
-      rq.onsuccess=function(){
-        var box=$("recent");box.innerHTML="";
-        rq.result.sort(function(a,b){return b.t-a.t}).slice(0,8).forEach(function(r){
-          var b=document.createElement("button");b.className="btn";b.type="button";b.textContent=r.name;
-          b.addEventListener("click",function(){loadBuffer(r.data,r.name)});
-          box.appendChild(b);
+      rq.onsuccess=function(){cb(rq.result)};
+      rq.onerror=function(){cb([])};
+    });
+  }
+  function renderRecent(){
+    localList(function(local){
+      var onlyLocal=local.map(function(r){return {name:r.name,t:r.t,local:r}});
+      if(!(sb&&user)){drawRecent(onlyLocal);return}
+      cloudList().then(function(files){
+        var by={};
+        local.forEach(function(r){by[r.name]={name:r.name,t:r.t,local:r}});
+        files.forEach(function(f){
+          var n;try{n=nameFrom(f.name)}catch(e){return}
+          var it=by[n]||(by[n]={name:n,t:0});
+          it.cloud=true;it.t=Math.max(it.t,Date.parse(f.updated_at||f.created_at)||0);
         });
-      };
+        var items=Object.keys(by).map(function(k){return by[k]});
+        // lo que solo estaba en este dispositivo se sube a tu historial
+        items.forEach(function(it){ if(it.local&&!it.cloud){cloudSave(it.name,it.local.data);it.cloud=true} });
+        drawRecent(items);
+      }).catch(function(e){console.error(e);drawRecent(onlyLocal)});
+    });
+  }
+  function drawRecent(items){
+    var box=$("recent");box.innerHTML="";
+    items.sort(function(a,b){return b.t-a.t}).slice(0,16).forEach(function(it){
+      var wrap=document.createElement("span");wrap.className="rec";
+      var b=document.createElement("button");b.className="btn";b.type="button";b.textContent=it.name+(it.cloud?" · nube":"");
+      b.addEventListener("click",function(){
+        if(it.local){loadBuffer(it.local.data,it.name,true);return}
+        setStatus("Descargando de tu historial…");
+        cloudGet(it.name).then(function(buf){loadBuffer(buf,it.name,true)})
+          .catch(function(){setStatus("No se pudo descargar el archivo de la nube.",true)});
+      });
+      var x=document.createElement("button");x.className="btn x";x.type="button";x.textContent="×";
+      x.title="Quitar del historial";x.setAttribute("aria-label","Quitar "+it.name+" del historial");
+      x.addEventListener("click",function(){
+        deleteLocal(it.name,function(){
+          if(sb&&user&&it.cloud){cloudRemove(it.name).then(renderRecent,renderRecent)} else renderRecent();
+        });
+      });
+      wrap.appendChild(b);wrap.appendChild(x);box.appendChild(wrap);
     });
   }
   renderRecent();
