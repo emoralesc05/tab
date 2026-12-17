@@ -75,6 +75,17 @@ a{color:var(--accent)}
 .status{color:var(--muted);font-size:13px;margin:8px 0 0;min-height:20px}
 .status.err{color:#c0392b}
 
+.mixer{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px}
+.mixer h2{margin:0 0 8px;font:500 11px var(--font-mono);letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+.mixrows{display:grid;gap:6px}
+.mixrow{display:grid;grid-template-columns:minmax(0,1fr) auto auto minmax(90px,160px);align-items:center;gap:8px 10px;padding:6px 8px;border-radius:8px;border:1px solid transparent}
+.mixrow.cur{border-color:var(--line);background:var(--bg)}
+.mixrow .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mixrow .nm small{color:var(--muted);font:400 11px var(--font-mono);margin-left:6px}
+.mixrow .btn{min-height:32px;min-width:38px;padding:4px 8px;font:600 12px var(--font-mono)}
+.mixrow input[type=range]{width:100%}
+.mixnote{margin:8px 0 0;color:var(--muted);font-size:13px}
+@media (max-width:520px){.mixrow{grid-template-columns:minmax(0,1fr) auto auto}.mixrow input[type=range]{grid-column:1 / -1}}
 .fretwrap{margin-top:14px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
 .fretwrap h2{margin:0 0 8px;font:500 11px var(--font-mono);letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
 .neck{overflow-x:auto}
@@ -148,6 +159,9 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
     <button class="btn" id="countBtn" type="button" aria-pressed="false">Cuenta previa</button>
   </div>
   <div class="group">
+    <button class="btn" id="minusBtn" type="button" aria-pressed="false" disabled title="Silencia la pista que ves en pantalla y deja sonar el resto">Silenciar guitarra</button>
+  </div>
+  <div class="group">
     <label for="vol">Volumen</label>
     <input id="vol" type="range" min="0" max="100" value="80" style="width:90px">
   </div>
@@ -164,6 +178,12 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
     </select>
   </div>
 </div>
+
+<section class="mixer" id="mixer" hidden>
+  <h2>Mezclador · pistas del archivo</h2>
+  <div id="mixRows" class="mixrows"></div>
+  <p class="mixnote" id="mixNote"></p>
+</section>
 
 <div class="progress" id="progress" hidden>
   <span class="mono" id="tNow">0:00</span>
@@ -255,6 +275,7 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
     $("controls").hidden=false;$("progress").hidden=false;$("fretwrap").hidden=false;
     $("viewport").classList.remove("hidden");
     $("drop").hidden=true;
+    buildMixer();
     updateBpm();
     setStatus("Cargando sonidos… la reproducción se activa en unos segundos.");
   });
@@ -265,6 +286,7 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
   api.playerReady.on(function(){
     playerReady=true;
     $("playBtn").disabled=false;$("stopBtn").disabled=false;
+    setMixerEnabled(true);
     setStatus("Listo para reproducir. Arrastra sobre la partitura para elegir un fragmento.");
   });
   api.playerStateChanged.on(function(e){
@@ -325,8 +347,82 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
   });
 
   $("trackSel").addEventListener("change",function(){
-    var tr=score.tracks[parseInt(this.value,10)];
+    var idx=parseInt(this.value,10), tr=score.tracks[idx];
+    // si "Silenciar guitarra" está activo, el silencio sigue a la pista que ves
+    if(minusOn){ setMute(curIdx,false); setMute(idx,true); }
+    curIdx=idx;
     api.renderTracks([tr]);buildFretboard(tr);
+    reapplyMixer();markCurrent();
+  });
+
+  // ---- mezclador: silenciar / solo / volumen por pista ----
+  var curIdx=0, minusOn=false, mixState=[];
+  function trackLabel(tr,i){return (i+1)+". "+(tr.name||"Pista")}
+  function buildMixer(){
+    curIdx=parseInt($("trackSel").value,10)||0; minusOn=false;
+    $("minusBtn").setAttribute("aria-pressed","false");
+    mixState=score.tracks.map(function(){return {mute:false,solo:false,vol:100}});
+    var box=$("mixRows"); box.innerHTML="";
+    score.tracks.forEach(function(tr,i){
+      var row=document.createElement("div");row.className="mixrow";row.dataset.i=i;
+      var nm=document.createElement("div");nm.className="nm";
+      var kind=tr.isPercussion?"batería":((tr.staves[0]&&tr.staves[0].tuning&&tr.staves[0].tuning.length)?"cuerdas":"teclas/otros");
+      nm.innerHTML="";nm.appendChild(document.createTextNode(trackLabel(tr,i)));
+      var sm=document.createElement("small");sm.textContent=kind;nm.appendChild(sm);
+      var m=document.createElement("button");m.type="button";m.className="btn";m.textContent="M";m.title="Silenciar";m.setAttribute("aria-label","Silenciar "+trackLabel(tr,i));m.setAttribute("aria-pressed","false");m.dataset.k="m";
+      var s=document.createElement("button");s.type="button";s.className="btn";s.textContent="S";s.title="Solo";s.setAttribute("aria-label","Solo "+trackLabel(tr,i));s.setAttribute("aria-pressed","false");s.dataset.k="s";
+      var v=document.createElement("input");v.type="range";v.min=0;v.max=150;v.value=100;v.setAttribute("aria-label","Volumen "+trackLabel(tr,i));
+      m.addEventListener("click",function(){
+        var on=!mixState[i].mute; setMute(i,on);
+        if(i===curIdx){minusOn=on;$("minusBtn").setAttribute("aria-pressed",on?"true":"false")}
+      });
+      s.addEventListener("click",function(){setSolo(i,!mixState[i].solo)});
+      v.addEventListener("input",function(){mixState[i].vol=parseInt(v.value,10);api.changeTrackVolume([tr],mixState[i].vol/100)});
+      row.appendChild(nm);row.appendChild(m);row.appendChild(s);row.appendChild(v);
+      box.appendChild(row);
+    });
+    var others=score.tracks.length-1;
+    $("mixNote").textContent = others>0
+      ? "Pulsa «Silenciar guitarra» para practicar con el resto de pistas, o usa M (silenciar) y S (solo) en cada una."
+      : "Este archivo solo tiene una pista, así que no hay acompañamiento que separar.";
+    $("minusBtn").hidden = others<1;
+    markCurrent();setMixerEnabled(playerReady);
+    $("mixer").hidden=false;
+  }
+  function setMixerEnabled(on){
+    var els=$("mixer").querySelectorAll("button,input");
+    for(var i=0;i<els.length;i++) els[i].disabled=!on;
+    $("minusBtn").disabled=!on;
+  }
+  function markCurrent(){
+    var rows=$("mixRows").children;
+    for(var i=0;i<rows.length;i++) rows[i].classList.toggle("cur",i===curIdx);
+  }
+  function setMute(i,on){
+    mixState[i].mute=on;
+    api.changeTrackMute([score.tracks[i]],on);
+    var b=$("mixRows").children[i].querySelector('[data-k="m"]');b.setAttribute("aria-pressed",on?"true":"false");
+  }
+  function setSolo(i,on){
+    mixState[i].solo=on;
+    api.changeTrackSolo([score.tracks[i]],on);
+    var b=$("mixRows").children[i].querySelector('[data-k="s"]');b.setAttribute("aria-pressed",on?"true":"false");
+  }
+  function reapplyMixer(){
+    // por si el motor reinicia el estado de las pistas al cambiar la pista mostrada
+    mixState.forEach(function(st,i){
+      var tr=score.tracks[i];
+      api.changeTrackMute([tr],st.mute);
+      api.changeTrackSolo([tr],st.solo);
+      api.changeTrackVolume([tr],st.vol/100);
+    });
+  }
+  $("minusBtn").addEventListener("click",function(){
+    if(!score) return;
+    minusOn=!minusOn;
+    setMute(curIdx,minusOn);
+    this.setAttribute("aria-pressed",minusOn?"true":"false");
+    setStatus(minusOn?"Guitarra silenciada: suena el resto de pistas.":"Guitarra activada.");
   });
   $("zoom").addEventListener("input",function(){
     api.settings.display.scale=parseInt(this.value,10)/100;api.updateSettings();api.render();
