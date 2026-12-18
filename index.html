@@ -109,6 +109,16 @@ a{color:var(--accent)}
 .fb3d{display:block;width:100%;height:340px;border-radius:8px;background:var(--bg);touch-action:pan-y;cursor:grab;user-select:none}
 .fb3d:active{cursor:grabbing}
 .fbhint{margin:6px 0 0;color:var(--muted);font-size:12px}
+.fbhl{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:8px}
+.hlctl{display:flex;flex-wrap:wrap;gap:8px}
+.hlinfo{color:var(--accent);font:600 13px var(--font-mono)}
+.lg.RT{color:var(--accent)}
+.fb-hl{stroke-width:1.5}
+.fb-hl.scale{fill:var(--fg);fill-opacity:.1;stroke:var(--fg);stroke-opacity:.45}
+.fb-hl.chord{fill:var(--accent);fill-opacity:.4;stroke:var(--accent)}
+.fb-hl.root{fill:var(--accent);fill-opacity:.9;stroke:var(--panel)}
+.fb-hlt{font:500 9px var(--font-mono);text-anchor:middle;dominant-baseline:central;fill:var(--fg);pointer-events:none}
+.fb-hlt.root{fill:var(--accent-fg);font-weight:700}
 :root{--tHP:#1f6fd1;--tSL:#12805a;--tBN:#8a3fd0}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--tHP:#6db3ff;--tSL:#4fd1a0;--tBN:#c09bff}}
 :root[data-theme="dark"]{--tHP:#6db3ff;--tSL:#4fd1a0;--tBN:#c09bff}
@@ -258,12 +268,22 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
     <select id="fbView"><option value="2d">Plana</option><option value="3d">3D</option></select>
     <select id="cam3d" aria-label="Cámara 3D" hidden><option value="tilt">Inclinada</option><option value="top">Desde arriba</option><option value="head">Desde el clavijero</option><option value="">Libre</option></select>
   </div>
+  <div class="fbhl">
+    <label class="fblabel" for="hlMode">Resaltar</label>
+    <select id="hlMode"><option value="off">Nada</option><option value="scale">Escala</option><option value="chord">Acorde que suena</option></select>
+    <span class="hlctl" id="hlScaleCtl" hidden>
+      <select id="hlRoot" aria-label="Nota raíz de la escala"><option value="auto">Automática</option></select>
+      <select id="hlType" aria-label="Tipo de escala" hidden></select>
+    </span>
+    <span class="hlinfo" id="hlInfo" aria-live="polite"></span>
+  </div>
   <div class="neck" id="neck2d"><svg id="fbSvg" class="fbsvg" role="img" aria-label="Mástil de la guitarra con las notas que suenan"></svg></div>
   <div id="wrap3d" hidden>
     <canvas id="fb3d" class="fb3d" role="img" aria-label="Mástil en 3D. Arrastra para girar, doble clic para restablecer."></canvas>
     <p class="fbhint">Arrastra para girar la vista. Doble clic para restablecerla. El bending mueve la cuerda de lado mientras suena.</p>
   </div>
   <ul class="fblegend" aria-label="Leyenda de técnicas">
+    <li><span class="lg RT">●</span> raíz resaltada · <span class="lg">○</span> otras notas de la escala o del acorde</li>
     <li><span class="lg HP">H</span> ligado ascendente (hammer-on)</li>
     <li><span class="lg HP">P</span> ligado descendente (pull-off)</li>
     <li><span class="lg SL">↗ ↘</span> slide</li>
@@ -587,7 +607,9 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
     for(var g=1;g<=FRETS;g++){
       var ft=el("text",{x:cx(g),y:boardBot+20,"class":"fb-fnum"+(KEY[g]?" k":"")},svg);ft.textContent=g;
     }
+    scaleLayer=el("g",{},svg);
     layer=el("g",{},svg);
+    refreshHL();
     showActive(null);
   }
 
@@ -673,6 +695,7 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
         });
       });
     }
+    if(hl.mode==="chord") chordHL(beats);
     set3D(act);
   }
   $("fbMode").addEventListener("change",function(){fbMode=this.value;showActive(lastBeats)});
@@ -696,7 +719,15 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
         var len=n.bendPoints.length;
         bp=n.bendPoints.map(function(p,i){return {o:(p.offset!=null?p.offset:(len>1?i*60/(len-1):0)),v:p.value}});
       }
-      return {fret:n.fret,string:n.string,name:noteName(n.realValue),bp:bp};
+      var hp=null, sl=null, slin=0;
+      if(n.isHammerPullOrigin&&valid(n.hammerPullDestination)) hp={from:n.fret,to:n.hammerPullDestination.fret};
+      else if(n.isHammerPullDestination&&valid(n.hammerPullOrigin)) hp={from:n.hammerPullOrigin.fret,to:n.fret,done:true};
+      var so=n.slideOutType, si=n.slideInType;
+      if((so===SLIDE_OUT.Shift||so===SLIDE_OUT.Legato)&&valid(n.slideTarget)&&n.slideTarget.fret!==n.fret) sl={kind:"shift",to:n.slideTarget.fret};
+      else if(so===SLIDE_OUT.OutUp) sl={kind:"out",dir:1};
+      else if(so===SLIDE_OUT.OutDown) sl={kind:"out",dir:-1};
+      if(si===SLIDE_IN.IntoFromBelow) slin=1; else if(si===SLIDE_IN.IntoFromAbove) slin=-1;
+      return {fret:n.fret,string:n.string,name:noteName(n.realValue),bp:bp,hp:hp,sl:sl,slin:slin};
     });
     anim3.t0=performance.now();
     anim3.dur=act.length?Math.max(150,beatMs(act[0].beat)):500;
@@ -714,7 +745,7 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
     return bp[bp.length-1].v;
   }
   function animating3(){
-    return act3.some(function(a){return a.bp}) && performance.now()-anim3.t0<=anim3.dur+60;
+    return act3.some(function(a){return a.bp||(a.sl&&a.sl.kind==="shift")}) && performance.now()-anim3.t0<=anim3.dur+60;
   }
   function need3D(){
     if(!view3d||raf) return;
@@ -790,6 +821,25 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
     g.font="500 10px 'IBM Plex Mono',monospace";g.textAlign="center";g.fillStyle=col.mut;
     [3,5,7,9,12,15,17,19,21,24].forEach(function(f){var p=P(cx(f),-half-14,0);g.fillText(String(f),p.x,p.y)});
 
+    // escala o acorde resaltado sobre la madera
+    if(hl.mode!=="off"&&hl.set){
+      var cA=cssv("--accent"), cF=cssv("--fg");
+      for(var hr=0;hr<stringCount;hr++){
+        var hy=half-16-hr*GAP;
+        for(var hf=0;hf<=FRETS;hf++){
+          var hpc=pcOf(tuning[hr]+hf); if(!hl.set[hpc]) continue;
+          var hq=P(cx(hf),hy,0.9), isRoot=(hpc===hl.root), rad=(isRoot?10:8)*k*hq.s*1.5;
+          g.beginPath();g.arc(hq.x,hq.y,rad,0,6.2832);
+          if(isRoot){g.globalAlpha=0.9;g.fillStyle=cA;g.fill()}
+          else if(hl.mode==="chord"){g.globalAlpha=0.4;g.fillStyle=cA;g.fill();g.globalAlpha=1;g.strokeStyle=cA;g.lineWidth=1.5;g.stroke()}
+          else{g.globalAlpha=0.1;g.fillStyle=cF;g.fill();g.globalAlpha=0.5;g.strokeStyle=cF;g.lineWidth=1.5;g.stroke()}
+          g.globalAlpha=1;
+          if(rad>=7){g.font="500 9px 'IBM Plex Mono',monospace";g.textAlign="center";g.textBaseline="middle";
+            g.fillStyle=isRoot?cssv("--accent-fg"):cF;g.fillText(noteName(hpc),hq.x,hq.y+0.5);g.textBaseline="alphabetic"}
+        }
+      }
+    }
+
     // estado del bending en este instante
     var t=Math.min(1,(performance.now()-anim3.t0)/anim3.dur);
     var bent={}, hud=null;
@@ -818,10 +868,60 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
       line(pts,b?col.bn:col.str,b?w*1.4:w);
     }
 
+    // ligados y slides: arcos y flechas sobre la cuerda; el dedo recorre el slide mientras dura la nota
+    function ahead(p1,p2,color){
+      var an=Math.atan2(p2.y-p1.y,p2.x-p1.x), s=9;
+      g.beginPath();g.moveTo(p2.x,p2.y);
+      g.lineTo(p2.x-s*Math.cos(an-0.45),p2.y-s*Math.sin(an-0.45));
+      g.lineTo(p2.x-s*Math.cos(an+0.45),p2.y-s*Math.sin(an+0.45));
+      g.closePath();g.fillStyle=color;g.fill();
+    }
+    function lab3(p,txt,color){
+      g.font="700 13px 'IBM Plex Mono',monospace";g.textAlign="center";
+      g.lineWidth=4;g.strokeStyle=cssv("--panel");g.strokeText(txt,p.x,p.y);
+      g.fillStyle=color;g.fillText(txt,p.x,p.y);
+    }
+    function ring3(p,color){
+      g.beginPath();g.arc(p.x,p.y,14*k*p.s*1.5,0,6.2832);
+      g.strokeStyle=color;g.lineWidth=2;g.setLineDash([4,4]);g.stroke();g.setLineDash([]);
+    }
+    function tech3(a,y0,xf){
+      var xd=xf, tc=cssv("--tHP"), sc=cssv("--tSL"), te=t*t*(3-2*t), lw=Math.max(3,4*k*1.3);
+      if(a.hp){
+        var xt=cx(a.hp.to), xa=cx(a.hp.from);
+        if(xt!==xa){
+          var pts=[], pk=Math.min(34,16+Math.abs(xt-xa)*0.2);
+          for(var i=0;i<=20;i++){var u=i/20;pts.push(P(xa+(xt-xa)*u,y0,7+Math.sin(u*Math.PI)*pk))}
+          line(pts,tc,lw);
+          ahead(pts[pts.length-2],pts[pts.length-1],tc);
+          lab3(P((xa+xt)/2,y0,7+pk+9),a.hp.to>a.hp.from?"H":"P",tc);
+          if(!a.hp.done) ring3(P(xt,y0,1),tc);
+        }
+      }
+      if(a.sl){
+        if(a.sl.kind==="shift"){
+          var xt2=cx(a.sl.to), p1=P(xf,y0-13,3.5), p2=P(xt2,y0-13,3.5);
+          line([p1,p2],sc,lw);ahead(p1,p2,sc);
+          lab3(P((xf+xt2)/2,y0-13,14),xt2>xf?"↗":"↘",sc);
+          ring3(P(xt2,y0,1),sc);
+          xd=xf+(xt2-xf)*te;
+        }else{
+          var a1=P(xf+a.sl.dir*12,y0-13,3.5), a2=P(xf+a.sl.dir*44,y0-13,3.5);
+          line([a1,a2],sc,lw);ahead(a1,a2,sc);
+          lab3(P(xf+a.sl.dir*28,y0-13,14),a.sl.dir>0?"↗":"↘",sc);
+        }
+      }
+      if(a.slin){
+        var b1=P(xf-a.slin*44,y0-13,3.5), b2=P(xf-a.slin*12,y0-13,3.5);
+        line([b1,b2],sc,lw);ahead(b1,b2,sc);
+      }
+      return xd;
+    }
+
     // notas activas
     act3.forEach(function(a){
       var row=stringCount-a.string, y0=half-16-row*GAP, b=bent[row];
-      var d=(b&&a.bp)?b.d:0, xf=cx(a.fret);
+      var d=(b&&a.bp)?b.d:0, xf=cx(a.fret), xd=tech3(a,y0,xf);
       if(a.bp){
         var mx=Math.max.apply(null,a.bp.map(function(p){return p.v}));
         var semis=Math.max(1,Math.round(mx/2)), gx=cx(Math.min(FRETS,a.fret+semis));
@@ -831,7 +931,7 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
           g.strokeStyle=col.bn;g.lineWidth=2;g.setLineDash([4,4]);g.stroke();g.setLineDash([]);
         }
       }
-      var p=P(xf,y0+d,6);
+      var p=P(xd,y0+d,6);
       g.beginPath();g.arc(p.x,p.y,14*k*p.s*1.5,0,6.2832);
       g.fillStyle=col.hit;g.fill();g.strokeStyle=cssv("--panel");g.lineWidth=2;g.stroke();
       g.fillStyle=col.txt;g.font="600 11px 'IBM Plex Mono',monospace";g.textAlign="center";g.textBaseline="middle";
@@ -874,6 +974,145 @@ footer{color:var(--muted);font-size:12px;margin-top:16px}
   }
   $("fbView").addEventListener("change",function(){setView(this.value)});
   (function(){var v="2d";try{v=localStorage.getItem("tgw-view")==="3d"?"3d":"2d"}catch(e){}setView(v)})();
+
+  // ---- resaltar escala o acorde sobre el mástil ----
+  var SCALES=[["Mayor",[0,2,4,5,7,9,11]],["Menor natural",[0,2,3,5,7,8,10]],["Pentatónica menor",[0,3,5,7,10]],
+    ["Pentatónica mayor",[0,2,4,7,9]],["Blues",[0,3,5,6,7,10]],["Dórica",[0,2,3,5,7,9,10]],["Mixolidia",[0,2,4,5,7,9,10]],
+    ["Frigia",[0,1,3,5,7,8,10]],["Lidia",[0,2,4,6,7,9,11]],["Menor armónica",[0,2,3,5,7,8,11]],["Menor melódica",[0,2,3,5,7,9,11]]];
+  var AUTO_TYPES=[0,1,2,3,4,5,6,9];
+  var CHORDS=[["",[0,4,7]],["m",[0,3,7]],["7",[0,4,7,10]],["maj7",[0,4,7,11]],["m7",[0,3,7,10]],["5",[0,7]],["sus4",[0,5,7]],
+    ["sus2",[0,2,7]],["dim",[0,3,6]],["aug",[0,4,8]],["6",[0,4,7,9]],["m6",[0,3,7,9]],["dim7",[0,3,6,9]],["m7b5",[0,3,6,10]],["add9",[0,2,4,7]]];
+  var scaleLayer=null, hl={mode:"off",set:null,root:-1,label:"",key:""}, autoCache={track:null,res:null};
+  function pcOf(v){return ((v%12)+12)%12}
+
+  (function(){
+    var r=$("hlRoot"), t=$("hlType");
+    NOTE_NAMES.forEach(function(n,i){var o=document.createElement("option");o.value=i;o.textContent=n;r.appendChild(o)});
+    SCALES.forEach(function(s,i){var o=document.createElement("option");o.value=i;o.textContent=s[0];t.appendChild(o)});
+    t.value="1";
+  })();
+
+  function paintScale(){
+    if(scaleLayer){ while(scaleLayer.firstChild) scaleLayer.removeChild(scaleLayer.firstChild); }
+    $("hlInfo").textContent = hl.mode==="off" ? "" : hl.label;
+    if(hl.mode!=="off" && hl.set && scaleLayer){
+      for(var row=0;row<stringCount;row++){
+        for(var f=0;f<=FRETS;f++){
+          var pc=pcOf(tuning[row]+f); if(!hl.set[pc]) continue;
+          var x=cx(f), y=PAD_T+row*GAP, root=(pc===hl.root);
+          el("circle",{cx:x,cy:y,r:root?11:9,"class":"fb-hl "+(root?"root":hl.mode)},scaleLayer);
+          var t=el("text",{x:x,y:y,"class":"fb-hlt"+(root?" root":"")},scaleLayer);t.textContent=noteName(pc);
+        }
+      }
+    }
+    need3D();
+  }
+
+  // escala más probable según las notas de toda la pista (cuenta más lo que dura más)
+  function autoScale(){
+    var tr=score.tracks[parseInt($("trackSel").value,10)];
+    if(autoCache.track===tr) return autoCache.res;
+    var h=[0,0,0,0,0,0,0,0,0,0,0,0], first=-1, last=-1, total=0;
+    if(!tr.isPercussion){
+      (tr.staves||[]).forEach(function(st){(st.bars||[]).forEach(function(bar){(bar.voices||[]).forEach(function(v){(v.beats||[]).forEach(function(bt){
+        var w=bt.playbackDuration>0?bt.playbackDuration:480;
+        (bt.notes||[]).forEach(function(n){
+          if(n.isDead) return;
+          var pc=pcOf(n.realValue); h[pc]+=w; total+=w; if(first<0) first=pc; last=pc;
+        });
+      })})})});
+    }
+    var res=null;
+    if(total>0){
+      var best=-1e9;
+      for(var r=0;r<12;r++){
+        AUTO_TYPES.forEach(function(ti){
+          var iv=SCALES[ti][1], inset=0;
+          iv.forEach(function(i){inset+=h[(r+i)%12]});
+          var s=inset/total-0.012*iv.length+0.35*h[r]/total+((first===r||last===r)?0.04:0);
+          if(s>best){best=s;res={root:r,type:ti}}
+        });
+      }
+    }
+    autoCache={track:tr,res:res};
+    return res;
+  }
+  function scaleHL(){
+    var rv=$("hlRoot").value, r, ti, auto=false;
+    if(rv==="auto"){
+      var a=score?autoScale():null;
+      if(!a){hl.set=null;hl.label="No hay notas para detectar la escala";return}
+      r=a.root;ti=a.type;auto=true;
+    }else{ r=parseInt(rv,10); ti=parseInt($("hlType").value,10); }
+    var set=[false,false,false,false,false,false,false,false,false,false,false,false];
+    SCALES[ti][1].forEach(function(i){set[(r+i)%12]=true});
+    hl.set=set; hl.root=r;
+    hl.label=noteName(r)+" "+SCALES[ti][0].toLowerCase()+(auto?" (detectada)":"");
+  }
+
+  function chordName(set,bass){
+    var pcs=[]; for(var i=0;i<12;i++) if(set[i]) pcs.push(i);
+    if(pcs.length<2) return null;
+    var roots=[bass].concat(pcs.filter(function(p){return p!==bass}));
+    for(var a=0;a<roots.length;a++){
+      for(var b=0;b<CHORDS.length;b++){
+        var want=CHORDS[b][1].map(function(x){return (x+roots[a])%12}).sort(function(m,n){return m-n});
+        if(want.length===pcs.length && want.every(function(v,j){return v===pcs[j]}))
+          return {root:roots[a],name:noteName(roots[a])+CHORDS[b][0]};
+      }
+    }
+    return null;
+  }
+  function chordHL(beats){
+    var cur=score&&score.tracks[parseInt($("trackSel").value,10)], beat=null;
+    if(beats&&cur){ for(var i=0;i<beats.length;i++){ if(beats[i].voice.bar.staff.track===cur){beat=beats[i];break} } }
+    if(!beat){
+      if(hl.key==="none") return;
+      hl.key="none"; hl.set=null; hl.label="Pulsa reproducir para ver el acorde que suena"; paintScale(); return;
+    }
+    function collect(list){
+      var set=[false,false,false,false,false,false,false,false,false,false,false,false], low=1e9, cnt=0;
+      list.forEach(function(n){
+        if(n.isDead) return;
+        var pc=pcOf(n.realValue); if(!set[pc]){set[pc]=true;cnt++}
+        if(n.realValue<low) low=n.realValue;
+      });
+      return {set:set,n:cnt,low:low};
+    }
+    var c=collect(beat.notes);
+    if(c.n<3){                                    // arpegio o nota suelta: se mira todo el compás
+      var all=[];
+      beat.voice.bar.voices.forEach(function(v){v.beats.forEach(function(b){b.notes.forEach(function(n){all.push(n)})})});
+      c=collect(all);
+    }
+    var fileName=beat.chord&&beat.chord.name;
+    var key=c.set.map(function(x){return x?1:0}).join("")+"|"+(fileName||"");
+    if(key===hl.key) return;
+    hl.key=key; hl.set=c.set;
+    var det=chordName(c.set,c.low<1e9?pcOf(c.low):0);
+    hl.root=det?det.root:(c.low<1e9?pcOf(c.low):-1);
+    var names=[]; for(var p=0;p<12;p++) if(c.set[p]) names.push(noteName(p));
+    hl.label=(fileName||(det&&det.name)||"Acorde")+" · "+names.join(" ");
+    paintScale();
+  }
+
+  function refreshHL(){                            // al cambiar de pista o de archivo
+    autoCache={track:null,res:null};
+    if(hl.mode==="scale"){scaleHL();paintScale()}
+    else if(hl.mode==="chord"){hl.key="";chordHL(lastBeats)}
+    else paintScale();
+  }
+  function applyHL(){
+    hl.mode=$("hlMode").value;
+    $("hlScaleCtl").hidden=(hl.mode!=="scale");
+    $("hlType").hidden=($("hlRoot").value==="auto");
+    hl.key="";
+    if(hl.mode==="scale") scaleHL();
+    else if(hl.mode==="chord") chordHL(lastBeats);
+    else hl.set=null;
+    paintScale();
+  }
+  ["hlMode","hlRoot","hlType"].forEach(function(id){$(id).addEventListener("change",applyHL)});
 
   // ---- archivos ----
   function loadBuffer(buf,name,noCloud){
